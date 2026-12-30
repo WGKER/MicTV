@@ -20,8 +20,8 @@ android {
         minSdk = 26
         // 与上游电视端一致：老电视盒子不需要前台服务类型声明，后台常驻最稳
         targetSdk = 26
-        versionCode = 8
-        versionName = '1.7'
+        versionCode = 1
+        versionName = '1.0'
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
     }
 
