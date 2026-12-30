@@ -1,0 +1,129 @@
+name: Build APK
+
+# 只在需要时跑：推 main / 打 v* 标签 / 手动点 Run workflow
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write # 打 tag 时创建 Release 需要写权限
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: assembleRelease
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    env:
+      # 优先用 Secrets 里的密钥；没配就用仓库里提交的 keystore/mictv.jks
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      BT_VERSION: '36.1.0'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK 工具链
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+          log-accepted-android-sdk-licenses: false
+
+      - name: 安装 SDK 组件（platform 36 / build-tools 36.1.0 / NDK 29 / CMake 3.22.1）
+        run: |
+          set -euo pipefail
+          yes 2>/dev/null | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;${BT_VERSION}" \
+            "ndk;29.0.14206865" \
+            "cmake;3.22.1"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/ndk"
+
+      - name: 准备签名密钥
+        run: |
+          set -euo pipefail
+          mkdir -p keystore
+
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            echo "==> 从 Secret KEYSTORE_B64 还原密钥"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > keystore/mictv.jks
+            printf 'storePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "${KEYSTORE_PASSWORD:-mictv123456}" \
+              "${KEY_ALIAS:-mictv}" \
+              "${KEY_PASSWORD:-${KEYSTORE_PASSWORD:-mictv123456}}" \
+              > keystore/keystore.properties
+          fi
+
+          if [ ! -f keystore/mictv.jks ]; then
+            echo "::error title=缺少签名密钥::仓库里没有 keystore/mictv.jks。请把本地的 keystore 目录一起提交，或在仓库 Secrets 里配置 KEYSTORE_B64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD。"
+            exit 1
+          fi
+
+          # keystore.properties 缺失时补一份（build.gradle 会读它）
+          if [ ! -f keystore/keystore.properties ]; then
+            printf 'storePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "${KEYSTORE_PASSWORD:-mictv123456}" \
+              "${KEY_ALIAS:-mictv}" \
+              "${KEY_PASSWORD:-${KEYSTORE_PASSWORD:-mictv123456}}" \
+              > keystore/keystore.properties
+          fi
+
+          keytool -list -keystore keystore/mictv.jks \
+            -storepass "${KEYSTORE_PASSWORD:-mictv123456}" | tail -3 || true
+
+      - name: Gradle（带缓存）
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 构建 Release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: 验签 + 改名为可读文件名
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          test -f "$APK"
+
+          VER=$(grep -oP "versionName\s*=\s*'\K[^']+" app/build.gradle)
+          CODE=$(grep -oP "versionCode\s*=\s*\K[0-9]+" app/build.gradle)
+          OUT="MicTV-${VER}-${CODE}.apk"
+
+          "$ANDROID_HOME/build-tools/${BT_VERSION}/apksigner" verify --print-certs "$APK"
+          cp "$APK" "$OUT"
+          ls -lh "$OUT"
+
+          {
+            echo "OUT_NAME=$OUT"
+            echo "SHORT_SHA=${GITHUB_SHA::7}"
+          } >> "$GITHUB_ENV"
+
+      - name: 上传 Artifact（登录 GitHub 后可下载，保留 30 天）
+        uses: actions/upload-artifact@v4
+        with:
+          name: MicTV-${{ env.SHORT_SHA }}
+          path: ${{ env.OUT_NAME }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 打 tag 时发布 Release（可直接用电视浏览器下载安装）
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.OUT_NAME }}
+          generate_release_notes: true
