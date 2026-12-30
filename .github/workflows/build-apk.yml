@@ -94,32 +94,51 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
-      - name: 验签 + 改名为可读文件名
+      - name: 验签 + 改名为「应用名-版本号.apk」
         run: |
           set -euo pipefail
           APK=app/build/outputs/apk/release/app-release.apk
+          BT="$ANDROID_HOME/build-tools/${BT_VERSION}"
           test -f "$APK"
 
-          VER=$(grep -oP "versionName\s*=\s*'\K[^']+" app/build.gradle)
-          CODE=$(grep -oP "versionCode\s*=\s*\K[0-9]+" app/build.gradle)
-          OUT="MicTV-${VER}-${CODE}.apk"
+          # 1) 首选：从构建产物自身的清单里读，永远和 App 里真正打包的一致
+          BADGING=$("$BT/aapt2" dump badging "$APK" 2>/dev/null | head -1 || true)
+          VER=$(printf '%s\n' "$BADGING" | grep -oP "versionName='\K[^']+" || true)
+          CODE=$(printf '%s\n' "$BADGING" | grep -oP "versionCode='\K[0-9]+" || true)
 
-          "$ANDROID_HOME/build-tools/${BT_VERSION}/apksigner" verify --print-certs "$APK"
+          # 2) 兜底：回退到 build.gradle（兼容单引号 / 双引号 / 带等号）
+          if [ -z "${VER:-}" ]; then
+            VER=$(grep -oP "versionName\s*=?\s*['\"]\K[^'\"]+" app/build.gradle | head -1 || true)
+          fi
+
+          if [ -z "${VER:-}" ]; then
+            echo "::error title=读不到版本号::aapt2 和 build.gradle 都没解析出 versionName"
+            exit 1
+          fi
+
+          APP_NAME="MicTV"
+          OUT="${APP_NAME}-${VER}.apk"      # 例：MicTV-1.7.apk
+
+          "$BT/apksigner" verify --print-certs "$APK"
           cp "$APK" "$OUT"
           ls -lh "$OUT"
+          echo "versionName=$VER versionCode=${CODE:-未知} 文件名=$OUT"
 
           {
             echo "OUT_NAME=$OUT"
+            echo "APP_NAME=$APP_NAME"
+            echo "APP_VERSION=$VER"
+            echo "APP_VERSION_CODE=${CODE:-}"
             echo "SHORT_SHA=${GITHUB_SHA::7}"
           } >> "$GITHUB_ENV"
 
-      - name: 上传 Artifact（登录 GitHub 后可下载，保留 90 天）
+      - name: 上传 Artifact（登录 GitHub 后可下载，保留 30 天）
         uses: actions/upload-artifact@v4
         with:
-          name: MicTV-${{ env.SHORT_SHA }}
+          name: ${{ env.APP_NAME }}-${{ env.APP_VERSION }}   # 例：MicTV-1.7，解压后即 MicTV-1.7.apk
           path: ${{ env.OUT_NAME }}
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 30
 
       - name: 打 tag 时发布 Release（可直接用电视浏览器下载安装）
         if: startsWith(github.ref, 'refs/tags/v')
