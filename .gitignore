@@ -1,0 +1,17 @@
+# ---- Android / Gradle 生成物 ----
+local.properties
+.gradle/
+build/
+app/build/
+app/.cxx/
+.kotlin/
+captures/
+*.iml
+.idea/
+.DS_Store
+
+# 打包出来的安装包不进仓库
+*.apk
+!.github/**
+
+# 注意：keystore/ 目录要提交（CI 靠它签名），不要加进这里
