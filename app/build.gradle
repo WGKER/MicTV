@@ -1,0 +1,104 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+def keystoreFile = rootProject.file('keystore/mictv.jks')
+def keystoreProps = new Properties()
+if (keystoreFile.exists()) {
+    new File(rootProject.projectDir, 'keystore/keystore.properties').withInputStream { keystoreProps.load(it) }
+}
+
+android {
+    namespace = 'com.wow.mictv'
+    compileSdk = 36
+    buildToolsVersion = '36.1.0'
+    ndkVersion = '29.0.14206865'
+
+    defaultConfig {
+        applicationId = 'com.wow.mictv'
+        minSdk = 26
+        // 与上游电视端一致：老电视盒子不需要前台服务类型声明，后台常驻最稳
+        targetSdk = 26
+        versionCode = 8
+        versionName = '1.7'
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+    }
+
+    signingConfigs {
+        release {
+            if (keystoreFile.exists()) {
+                storeFile = keystoreFile
+                storePassword = keystoreProps.getProperty('storePassword', 'mictv123456')
+                keyAlias = keystoreProps.getProperty('keyAlias', 'mictv')
+                keyPassword = keystoreProps.getProperty('keyPassword', 'mictv123456')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            shrinkResources = false
+            signingConfig = keystoreFile.exists() ? signingConfigs.release : null
+        }
+        debug {
+            applicationIdSuffix = '.debug'
+            versionNameSuffix = '-debug'
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file('src/main/cpp/CMakeLists.txt')
+            version = '3.22.1'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    androidResources {
+        noCompress 'apk'
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            returnDefaultValues = true
+        }
+    }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+}
+
+// 内网/代理环境自带的证书：只在设置了环境变量时透传给测试 JVM（Robolectric 会下载 android-all）
+def extraTrustStore = System.getenv('JAVA_TRUST_STORE')
+if (extraTrustStore) {
+    tasks.withType(Test).configureEach {
+        systemProperty 'javax.net.ssl.trustStore', extraTrustStore
+        systemProperty 'javax.net.ssl.trustStorePassword', System.getenv('JAVA_TRUST_STORE_PASS') ?: 'changeit'
+    }
+}
+
+dependencies {
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'io.github.webrtc-sdk:android:150.7871.10'
+    implementation 'com.google.zxing:core:3.5.3'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.18.1'
+}
